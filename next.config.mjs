@@ -1,10 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ['node:sqlite'],
-  // Схема и готовая база нужны функции во время работы, но импортов на них
-  // нет — Next сам бы их не положил в бандл.
+  // Самодостаточная сборка для Docker: образ получается без node_modules.
+  output: 'standalone',
+  // Схема нужна скриптам инициализации во время работы контейнера, но
+  // импортов на неё нет — Next сам бы её в сборку не положил.
   outputFileTracingIncludes: {
-    '/**': ['./lib/schema.sql', './data/seed.db'],
+    '/**': ['./lib/schema.sql'],
   },
 };
 

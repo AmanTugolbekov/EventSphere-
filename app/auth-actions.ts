@@ -4,14 +4,25 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import {
   addChild,
+  consumeBackupCode,
   createAccount,
+  disableTotp,
+  enableTotp,
   endSession,
   findUserByEmail,
+  issueEmailToken,
+  pendingMfaUserId,
   removeChild,
   setBirthYear,
+  setTotpSecret,
+  startMfaChallenge,
   startSession,
+  storeBackupCodes,
   verifyPassword,
 } from '@/lib/auth';
+import { sendVerificationMail } from '@/lib/mail';
+import { generateBackupCodes, generateSecret, verifyCode } from '@/lib/totp';
+import { getUser } from '@/lib/queries';
 import { requireUser } from '@/lib/session';
 
 const MIN_YEAR = new Date().getFullYear() - 80;
@@ -35,7 +46,38 @@ export async function signInAction(formData: FormData) {
     fail('/login', 'Неверная почта или пароль', next);
   }
 
+  // Аккаунт активируется переходом по ссылке из письма.
+  if (!user.email_verified_at) {
+    redirect(`/verify?pending=${encodeURIComponent(user.email ?? '')}`);
+  }
+
+  // Второй фактор: пароль принят, но сессию выдаём только после кода.
+  if (user.totp_enabled) {
+    await startMfaChallenge(user.id);
+    redirect(`/login/2fa?next=${encodeURIComponent(next)}`);
+  }
+
   await startSession(user.id);
+  revalidatePath('/', 'layout');
+  redirect(user.birth_year ? next : '/onboarding');
+}
+
+/** Второй шаг входа: код из приложения-аутентификатора или резервный код. */
+export async function verifyTotpAction(formData: FormData) {
+  const next = String(formData.get('next') ?? '') || '/';
+  const code = String(formData.get('code') ?? '').trim();
+
+  const userId = await pendingMfaUserId();
+  if (!userId) fail('/login', 'Время на ввод кода истекло — войдите заново', next);
+
+  const user = await getUser(userId);
+  if (!user?.totp_secret) fail('/login', 'Второй фактор не настроен', next);
+
+  const ok =
+    verifyCode(user.totp_secret, code) || (await consumeBackupCode(userId, code));
+  if (!ok) fail('/login/2fa', 'Код не подошёл — проверьте время на телефоне', next);
+
+  await startSession(userId);
   revalidatePath('/', 'layout');
   redirect(user.birth_year ? next : '/onboarding');
 }
@@ -58,15 +100,60 @@ export async function signUpAction(formData: FormData) {
   }
 
   const id = await createAccount({ name, email, password, birthYear });
-  await startSession(id);
-  revalidatePath('/', 'layout');
-  redirect(next);
+  // Сессию не открываем: сначала человек подтверждает почту.
+  await sendVerificationMail(email, name, await issueEmailToken(id));
+  redirect(`/verify?pending=${encodeURIComponent(email)}`);
+}
+
+/** Повторная отправка письма — ссылка живёт сутки и могла протухнуть. */
+export async function resendVerificationAction(formData: FormData) {
+  const email = String(formData.get('email') ?? '').trim();
+  const user = await findUserByEmail(email);
+  // Отвечаем одинаково независимо от того, есть такой аккаунт или нет:
+  // иначе форма превращается в способ проверять чужие адреса.
+  if (user && !user.email_verified_at && user.email) {
+    await sendVerificationMail(user.email, user.name, await issueEmailToken(user.id));
+  }
+  redirect(`/verify?pending=${encodeURIComponent(email)}&sent=1`);
 }
 
 export async function signOutAction() {
   await endSession();
   revalidatePath('/', 'layout');
   redirect('/');
+}
+
+// ---- Второй фактор в профиле -------------------------------------------------
+
+/** Готовит секрет и показывает QR — включение подтверждается кодом. */
+export async function startTotpSetupAction() {
+  const user = await requireUser('/profile');
+  await setTotpSecret(user.id, generateSecret());
+  redirect('/profile/2fa');
+}
+
+export async function confirmTotpAction(formData: FormData) {
+  const user = await requireUser('/profile');
+  const fresh = await getUser(user.id);
+  if (!fresh?.totp_secret) fail('/profile', 'Сначала начните настройку');
+
+  if (!verifyCode(fresh.totp_secret, String(formData.get('code') ?? ''))) {
+    fail('/profile/2fa', 'Код не подошёл — проверьте время на телефоне');
+  }
+
+  await enableTotp(user.id);
+  const codes = generateBackupCodes();
+  await storeBackupCodes(user.id, codes);
+  revalidatePath('/profile');
+  // Резервные коды показываем один раз, сразу после включения.
+  redirect(`/profile/2fa?codes=${encodeURIComponent(codes.join(','))}`);
+}
+
+export async function disableTotpAction() {
+  const user = await requireUser('/profile');
+  await disableTotp(user.id);
+  revalidatePath('/profile');
+  redirect('/profile');
 }
 
 /** Год рождения спрашиваем отдельно: Google его не отдаёт. */

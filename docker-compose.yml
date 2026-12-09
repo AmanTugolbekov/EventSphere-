@@ -1,0 +1,51 @@
+# Полный стенд: приложение + PostgreSQL.
+#
+#   docker compose up -d db     — только база (для локальной разработки)
+#   docker compose up -d --build — всё вместе, приложение на :3000
+#
+# Секреты берутся из .env (см. .env.example), в образ они не попадают.
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-eventsphere}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-eventsphere}
+      POSTGRES_DB: ${POSTGRES_DB:-eventsphere}
+    ports:
+      # 5432 на машине может быть занят другим проектом — снаружи 5433.
+      - '${POSTGRES_PORT:-5433}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-eventsphere}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # Внутри сети compose база доступна по имени сервиса.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-eventsphere}:${POSTGRES_PASSWORD:-eventsphere}@db:5432/${POSTGRES_DB:-eventsphere}
+      AUTH_SECRET: ${AUTH_SECRET:?нужен AUTH_SECRET длиной от 32 символов}
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      NODE_ENV: production
+    ports:
+      - '${APP_PORT:-3000}:3000'
+
+volumes:
+  pgdata:

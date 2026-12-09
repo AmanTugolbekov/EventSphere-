@@ -6,42 +6,61 @@
 
 ## Запуск
 
+Нужны Node 24 и Docker (для базы).
+
 ```bash
 npm install
-npm run seed   # создаёт data/eventsphere.db и наполняет демо-данными
-npm run dev    # http://localhost:3000
+cp .env.example .env.local        # и задать AUTH_SECRET
+docker compose up -d db           # PostgreSQL на localhost:5433
+npm run seed                      # схема + демо-данные
+npm run dev                       # http://localhost:3000
 ```
 
-Нужен Node 24. Без переменных окружения приложение работает с локальным
-файлом `data/eventsphere.db` — настраивать ничего не нужно.
+`npm run seed` стирает базу и заливает демо-набор. Чтобы только развернуть
+схему, ничего не удаляя: `npm run db:init`.
 
 ### Демо-аккаунты
 
-Пароль у всех — `eventsphere`. Почта: `amina@example.kg` (участница, 22 года),
-`timur@example.kg` (родитель двоих детей), `sanzhar@example.kg` (18 лет).
+Пароль у всех — `eventsphere`, почта у них уже подтверждена. `amina@example.kg`
+(участница, 22 года), `timur@example.kg` (родитель двоих детей),
+`sanzhar@example.kg` (18 лет), `admin@example.kg` (модератор).
 
-### База для деплоя
+### База данных
 
-На serverless-платформах файловая система у каждого экземпляра своя, поэтому
-SQLite-файл там не годится: запись уходит в один экземпляр, а читает другой.
-Для общей базы используется Turso — тот же SQLite:
+PostgreSQL. Строка подключения — в `DATABASE_URL`; без неё приложение идёт на
+`postgresql://eventsphere:eventsphere@localhost:5432/eventsphere`.
 
-```bash
-# в .env.local
-TURSO_DATABASE_URL=libsql://...
-TURSO_AUTH_TOKEN=...
+Даты и время хранятся текстом в формате `YYYY-MM-DD HH:MM`: у событий это
+всегда местное время, приводить его к UTC было бы только вредно. Запросы
+пишутся с placeholder'ами `?` — перевод в нумерованные `$1` делает `lib/db.ts`.
 
-npm run db:push   # зальёт схему и локальные данные в Turso
-```
-
-### Вход
+### Вход и безопасность
 
 Регистрация по почте с паролем (scrypt из стандартной библиотеки Node) и вход
-через Google. Сессия — подписанная кука, таблица сессий не нужна.
+через Google.
+
+**Сессия — пара JWT (HS256).** Access-токен живёт 30 минут, refresh — 30 дней,
+оба в httpOnly-куках. Истёкший access меняется на новый в `proxy.ts` ещё до
+отрисовки страницы, так что перелогиниваться каждые полчаса не нужно. Тот же
+access-токен принимает REST API в заголовке `Authorization: Bearer …`.
+
+**Подтверждение почты.** После регистрации аккаунт неактивен, пока человек не
+перейдёт по ссылке из письма (24 часа, одноразовая, в базе лежит только хеш).
+Письма уходят через Gmail SMTP — нужны `SMTP_USER` и пароль приложения в
+`SMTP_PASS`. Если переменных нет, письмо печатается в консоль сервера: проект
+разворачивается и проверяется без настройки почты.
+
+**Двухфакторная аутентификация.** TOTP (RFC 6238) — Google Authenticator, Authy,
+1Password. Включается в профиле: QR-код, подтверждение кодом, восемь резервных
+кодов одноразового действия. При входе пароль даёт только право ввести код:
+полноценная сессия выдаётся после второго фактора.
 
 ```bash
 # в .env.local
-AUTH_SECRET=<случайная строка, напр. openssl rand -hex 32>
+AUTH_SECRET=<не меньше 32 символов: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))">
+APP_URL=http://localhost:3000
+SMTP_USER=...
+SMTP_PASS=...
 GOOGLE_CLIENT_ID=...
 GOOGLE_CLIENT_SECRET=...
 ```
@@ -56,6 +75,83 @@ GOOGLE_CLIENT_SECRET=...
 
 Детские профили не входят сами: их заводит родитель в своём профиле, и он же
 подтверждает каждую запись.
+
+## REST API
+
+Авторизация — `Authorization: Bearer <access_token>`; из браузера работают те
+же маршруты по куке.
+
+| Метод | Путь | Что делает |
+|---|---|---|
+| POST | `/api/auth/login` | почта + пароль (+ `code` при включённой 2FA) → пара JWT |
+| POST | `/api/auth/refresh` | новая пара по refresh-токену |
+| GET | `/api/auth/me` | текущий пользователь |
+| GET | `/api/auth/verify?token=` | ссылка из письма: активирует аккаунт |
+| GET | `/api/users` | список (только модератор), `?q=&limit=&offset=` |
+| POST | `/api/users` | регистрация, высылает письмо |
+| GET | `/api/users/:id` | профиль: свой, своего ребёнка или любой для модератора |
+| PATCH | `/api/users/:id` | `name`, `city`, `avatar`, `birth_year` |
+| DELETE | `/api/users/:id` | удаляет аккаунт и его записи |
+| GET | `/api/events` | афиша с фильтрами |
+| POST | `/api/events` | создать событие (нужен профиль организатора) |
+| GET | `/api/events/:id` | одно событие |
+| PATCH | `/api/events/:id` | правка — организатору события или модератору |
+| DELETE | `/api/events/:id` | удалить событие |
+
+Хеш пароля и секрет TOTP наружу не отдаются ни на одном маршруте.
+
+```bash
+# пример
+curl -X POST http://localhost:3000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"amina@example.kg","password":"eventsphere"}'
+```
+
+## Docker и развёртывание
+
+Образ — многослойная сборка на `node:24-alpine`, в рантайме только
+standalone-вывод Next, работает не под рутом.
+
+```bash
+docker compose up -d --build     # приложение на :3000 и PostgreSQL
+docker compose exec app node scripts/init-db.mjs   # схема при первом запуске
+```
+
+### IaaS: виртуальная машина в облаке
+
+Подойдёт любая: AWS EC2, Google Compute Engine, Azure VM. Проверено на
+Ubuntu 24.04, минимум 2 ГБ памяти.
+
+1. **Машина.** Создайте инстанс (`t3.small` / `e2-small`), в правилах
+   безопасности откройте 22, 80 и 443. Порты 3000 и 5432 наружу не открывайте.
+
+2. **Docker.**
+   ```bash
+   curl -fsSL https://get.docker.com | sh
+   sudo usermod -aG docker $USER && newgrp docker
+   ```
+
+3. **Код и переменные.**
+   ```bash
+   git clone <репозиторий> eventsphere && cd eventsphere
+   cp .env.example .env
+   # задать: AUTH_SECRET, POSTGRES_PASSWORD, APP_URL=https://<домен>,
+   #         SMTP_USER, SMTP_PASS, ключи Google и AI
+   ```
+
+4. **Запуск.**
+   ```bash
+   docker compose up -d --build
+   docker compose exec app node scripts/init-db.mjs
+   ```
+
+5. **TLS.** Поставьте перед приложением nginx или Caddy с сертификатом Let's
+   Encrypt и проксируйте 443 на `127.0.0.1:3000`. Без HTTPS куки сессии в
+   production не поставятся: у них выставлен флаг `secure`.
+
+Managed-базу (RDS, Cloud SQL, Neon) подключают тем же `DATABASE_URL` — если в
+строке есть `sslmode=require`, драйвер включает TLS сам; тогда сервис `db` из
+compose можно убрать.
 
 ### AI
 
@@ -116,15 +212,26 @@ echo "ANTHROPIC_API_KEY=sk-ant-..." > .env.local
 
 ```
 app/            экраны и серверные действия
+  api/auth      вход, обновление токенов, подтверждение почты
+  api/users     CRUD по пользователям
+  api/events    CRUD по событиям
   api/search    запрос на естественном языке → фильтры → события
   api/structure текст анонса → структурированный черновик
 lib/
   ai.ts         вызовы Claude, с переключением на фоллбэк
   ai-fallback.ts разбор текста и запросов без ключа
   ai-shape.ts   zod-схемы ответов AI
+  api.ts        общая обвязка REST: авторизация и формат ответов
+  auth.ts       пароли, JWT-сессии, подтверждение почты, резервные коды
+  jwt.ts        подпись и проверка токенов (HS256)
+  totp.ts       второй фактор по RFC 6238
+  mail.ts       отправка писем через Gmail SMTP
+  db.ts         пул PostgreSQL и перевод `?` в `$1`
   queries.ts    все запросы к базе
-  schema.sql    схема SQLite
+  schema.sql    схема PostgreSQL
+proxy.ts        продление access-токена по refresh
 scripts/seed.mjs демо-данные: 26 событий, 6 организаторов, семья с детьми
+scripts/init-db.mjs разворачивает схему, ничего не удаляя
 ```
 
 ## Чего намеренно нет

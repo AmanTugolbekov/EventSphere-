@@ -23,8 +23,10 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const [user, role, theme] = await Promise.all([currentUser(), currentRole(), currentTheme()]);
 
+  // Переключатель темы дописывает на <html> инлайновый transition ещё до
+  // гидратации, поэтому атрибуты тут заведомо расходятся с серверными.
   return (
-    <html lang="ru" data-theme={theme ?? undefined}>
+    <html lang="ru" data-theme={theme ?? undefined} suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />

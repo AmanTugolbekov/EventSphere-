@@ -1,31 +1,34 @@
-// Наполняет data/eventsphere.db демо-данными. Запуск: npm run seed
-import { DatabaseSync } from 'node:sqlite';
+// Наполняет базу PostgreSQL демо-данными. Запуск: npm run seed
 import { randomBytes, scryptSync } from 'node:crypto';
-import { readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import pg from 'pg';
 
 const root = process.cwd();
-const dir = path.join(root, 'data');
-mkdirSync(dir, { recursive: true });
-for (const f of ['eventsphere.db', 'eventsphere.db-wal', 'eventsphere.db-shm']) {
-  try {
-    rmSync(path.join(dir, f), { force: true });
-  } catch (error) {
-    if (error.code === 'EPERM' || error.code === 'EBUSY') {
-      console.error('База занята: остановите dev-сервер (Ctrl+C) и запустите npm run seed снова.');
-      process.exit(1);
-    }
-    throw error;
-  }
+const connectionString =
+  process.env.DATABASE_URL?.trim() ||
+  'postgresql://eventsphere:eventsphere@localhost:5432/eventsphere';
+
+const db = new pg.Client({
+  connectionString,
+  ssl: /sslmode=require/.test(connectionString) ? { rejectUnauthorized: false } : undefined,
+});
+await db.connect();
+
+// Чистый лист: порядок важен из-за внешних ключей.
+await db.query('DROP TABLE IF EXISTS registrations, auth_tokens, events, organizers, users CASCADE');
+await db.query(readFileSync(path.join(root, 'lib', 'schema.sql'), 'utf8'));
+
+/** `?` → `$1, $2, …`, как в lib/db.ts. */
+function pgSql(sql) {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
 }
 
-const db = new DatabaseSync(path.join(dir, 'eventsphere.db'));
-db.exec(readFileSync(path.join(root, 'lib', 'schema.sql'), 'utf8'));
-
-const addUser = db.prepare(
-  `INSERT INTO users (name, email, password_hash, birth_year, city, avatar, parent_id, is_admin)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-);
+async function insert(sql, params) {
+  const result = await db.query(pgSql(`${sql} RETURNING id`), params);
+  return Number(result.rows[0].id);
+}
 
 // Такой же формат, как в lib/auth.ts: scrypt из стандартной библиотеки.
 function hash(password) {
@@ -35,63 +38,79 @@ function hash(password) {
 
 // Общий пароль демо-аккаунтов — его видно в README, скрывать нечего.
 const DEMO_PASSWORD = 'eventsphere';
-const addOrg = db.prepare(
-  `INSERT INTO organizers (user_id, display_name, about, kyc_status, kyc_doc_type, kyc_doc_last4,
-     kyc_full_name, kyc_submitted_at, kyc_reviewed_at, rating, reviews_count)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-);
-const addEvent = db.prepare(
-  `INSERT INTO events (organizer_id, title, summary, category, format, district, venue, price,
-     starts_at, ends_at, deadline_at, min_age, max_age, capacity, cover,
-     timing, requirements, perks, tags, details, featured)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-);
-const addReg = db.prepare(
-  `INSERT INTO registrations (event_id, attendee_id, booked_by_id, status) VALUES (?, ?, ?, ?)`,
-);
+const NOW = new Date().toISOString().slice(0, 19).replace('T', ' ');
 
-const u = (name, email, year, avatar, parent = null, isAdmin = 0) =>
-  Number(
-    addUser.run(
-      name, email, email ? hash(DEMO_PASSWORD) : null, year, 'Бишкек', avatar, parent, isAdmin,
-    ).lastInsertRowid,
+const addUser = (params) =>
+  insert(
+    `INSERT INTO users (name, email, password_hash, birth_year, city, avatar, parent_id, is_admin,
+       email_verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params,
   );
+
+const addOrg = (params) =>
+  insert(
+    `INSERT INTO organizers (user_id, display_name, about, kyc_status, kyc_doc_type, kyc_doc_last4,
+       kyc_full_name, kyc_submitted_at, kyc_reviewed_at, rating, reviews_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params,
+  );
+
+const addEvent = (params) =>
+  insert(
+    `INSERT INTO events (organizer_id, title, summary, category, format, district, venue, price,
+       starts_at, ends_at, deadline_at, min_age, max_age, capacity, cover,
+       timing, requirements, perks, tags, details, featured)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params,
+  );
+
+const addReg = (params) =>
+  insert(
+    `INSERT INTO registrations (event_id, attendee_id, booked_by_id, status) VALUES (?, ?, ?, ?)`,
+    params,
+  );
+
+// Демо-аккаунты сразу с подтверждённой почтой: проверять MVP через письма неудобно.
+const u = (name, email, year, avatar, parent = null, isAdmin = 0) =>
+  addUser([
+    name, email, email ? hash(DEMO_PASSWORD) : null, year, 'Бишкек', avatar, parent, isAdmin,
+    email ? NOW : null,
+  ]);
 
 // ---- Участники --------------------------------------------------------------
-const amina = u('Амина Турсунова', 'amina@example.kg', 2004, '👩‍💻');
-const timur = u('Тимур Асанов', 'timur@example.kg', 1988, '👨');
-const alina = u('Алина Асанова', null, 2016, '👧', timur); // 10 лет — детский профиль
-const bekzat = u('Бекзат Асанов', null, 2014, '👦', timur); // 12 лет — детский профиль
-const sanzhar = u('Санжар Муратов', 'sanzhar@example.kg', 2008, '🧑');
+const amina = await u('Амина Турсунова', 'amina@example.kg', 2004, '👩‍💻');
+const timur = await u('Тимур Асанов', 'timur@example.kg', 1988, '👨');
+const alina = await u('Алина Асанова', null, 2016, '👧', timur); // 10 лет — детский профиль
+const bekzat = await u('Бекзат Асанов', null, 2014, '👦', timur); // 12 лет — детский профиль
+const sanzhar = await u('Санжар Муратов', 'sanzhar@example.kg', 2008, '🧑');
 
 // Служебный аккаунт: только у него есть экран модерации документов.
-u('Модератор EventSphere', 'admin@example.kg', 1995, '🛡️', null, 1);
+await u('Модератор EventSphere', 'admin@example.kg', 1995, '🛡️', null, 1);
 
 // ---- Организаторы -----------------------------------------------------------
-const org = (name, about, display, kyc, docLast4, fullName, rating, reviews, year = 1995) => {
-  const uid = u(name, null, year, '🏢');
+const org = async (name, about, display, kyc, docLast4, fullName, rating, reviews, year = 1995) => {
+  const uid = await u(name, null, year, '🏢');
   const submitted = kyc === 'none' ? null : '2026-09-15 10:20';
   const reviewed = kyc === 'verified' || kyc === 'rejected' ? '2026-09-16 09:00' : null;
-  return Number(
-    addOrg.run(
-      uid, display, about, kyc,
-      kyc === 'none' ? null : 'passport',
-      docLast4, fullName, submitted, reviewed, rating, reviews,
-    ).lastInsertRowid,
-  );
+  return addOrg([
+    uid, display, about, kyc,
+    kyc === 'none' ? null : 'passport',
+    docLast4, fullName, submitted, reviewed, rating, reviews,
+  ]);
 };
 
-const oHack = org('Нурбек Жээнбеков', 'Сообщество IT-хакатонов Кыргызстана, с 2019 года.',
+const oHack = await org('Нурбек Жээнбеков', 'Сообщество IT-хакатонов Кыргызстана, с 2019 года.',
   'HackBishkek', 'verified', '4471', 'Жээнбеков Нурбек Асанович', 4.8, 112);
-const oIelts = org('Лейла Касымова', 'Подготовка к IELTS и разговорные клубы.',
+const oIelts = await org('Лейла Касымова', 'Подготовка к IELTS и разговорные клубы.',
   'IELTS Hub KG', 'verified', '2093', 'Касымова Лейла Маратовна', 4.6, 87);
-const oKids = org('Айнура Осмонова', 'Развивающие занятия и робототехника для детей 8–13 лет.',
+const oKids = await org('Айнура Осмонова', 'Развивающие занятия и робототехника для детей 8–13 лет.',
   'Clever Kids KG', 'verified', '7712', 'Осмонова Айнура Болотовна', 4.9, 64);
-const oBook = org('Эльвира Ибраимова', 'Книжный клуб, собираемся каждое второе воскресенье.',
+const oBook = await org('Эльвира Ибраимова', 'Книжный клуб, собираемся каждое второе воскресенье.',
   'Книжный клуб «Ала-Тоо»', 'verified', '1180', 'Ибраимова Эльвира Кубатовна', 4.7, 41);
-const oTrail = org('Эрмек Садыров', 'Походы и поездки по Кыргызстану для студентов.',
+const oTrail = await org('Эрмек Садыров', 'Походы и поездки по Кыргызстану для студентов.',
   'Trail KG', 'pending', '5526', 'Садыров Эрмек Тилекович', 4.3, 19);
-const oIndie = org('Данияр Абдыкадыров', 'Организую пикники и настольные вечера с друзьями.',
+const oIndie = await org('Данияр Абдыкадыров', 'Организую пикники и настольные вечера с друзьями.',
   'Данияр А.', 'none', null, null, 0, 0, 2001);
 
 // ---- Ивенты -----------------------------------------------------------------
@@ -320,36 +339,28 @@ const events = [
 ];
 
 const ids = [];
-for (const e of events) ids.push(Number(addEvent.run(...e).lastInsertRowid));
+for (const e of events) ids.push(await addEvent(e));
 
 // ---- Регистрации ------------------------------------------------------------
-addReg.run(ids[0], amina, amina, 'confirmed'); // Амина на главный хакатон
-addReg.run(ids[3], amina, amina, 'confirmed'); // и на Speaking Club
-addReg.run(ids[9], alina, timur, 'confirmed'); // родитель записал Алину на робототехнику
-addReg.run(ids[12], bekzat, timur, 'awaiting_parent'); // шахматы ждут подтверждения
-addReg.run(ids[1], sanzhar, sanzhar, 'confirmed');
-addReg.run(ids[15], sanzhar, sanzhar, 'confirmed');
+await addReg([ids[0], amina, amina, 'confirmed']); // Амина на главный хакатон
+await addReg([ids[3], amina, amina, 'confirmed']); // и на Speaking Club
+await addReg([ids[9], alina, timur, 'confirmed']); // родитель записал Алину на робототехнику
+await addReg([ids[12], bekzat, timur, 'awaiting_parent']); // шахматы ждут подтверждения
+await addReg([ids[1], sanzhar, sanzhar, 'confirmed']);
+await addReg([ids[15], sanzhar, sanzhar, 'confirmed']);
 
 // Немного «занятых мест», чтобы счётчики на карточках выглядели живыми.
 const filler = [[0, 37], [1, 22], [3, 9], [4, 11], [9, 7], [12, 19], [13, 14], [14, 11], [24, 31]];
 for (const [idx, count] of filler) {
   for (let i = 0; i < count; i++) {
-    const uid = u(`Участник ${idx}-${i}`, null, 2003, '🙂');
-    addReg.run(ids[idx], uid, uid, 'confirmed');
+    const uid = await u(`Участник ${idx}-${i}`, null, 2003, '🙂');
+    await addReg([ids[idx], uid, uid, 'confirmed']);
   }
 }
 
-const n = db.prepare('SELECT COUNT(*) c FROM events').get().c;
-const r = db.prepare('SELECT COUNT(*) c FROM registrations').get().c;
-
-// Копия для деплоя: на Vercel файловая система только для чтения, поэтому
-// функция при холодном старте разворачивает эту базу во временный каталог.
-// VACUUM INTO даёт один согласованный файл без журналов WAL.
-const seedCopy = path.join(dir, 'seed.db');
-rmSync(seedCopy, { force: true });
-db.exec(`VACUUM INTO '${seedCopy.split(path.sep).join('/')}'`);
+const n = (await db.query('SELECT COUNT(*)::int c FROM events')).rows[0].c;
+const r = (await db.query('SELECT COUNT(*)::int c FROM registrations')).rows[0].c;
 
 console.log(`Готово: ${n} ивентов, 6 организаторов, ${r} регистраций.`);
-console.log(`Копия для деплоя: ${seedCopy}`);
 console.log(`Пароль демо-аккаунтов: ${DEMO_PASSWORD}`);
-db.close();
+await db.end();

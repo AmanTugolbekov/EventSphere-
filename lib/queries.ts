@@ -22,7 +22,7 @@ const EVENT_SELECT = `
          -- место считается занятым только после подтверждения: заявки детей,
          -- ожидающие родителя, лимит не расходуют
          (SELECT COUNT(*) FROM registrations r
-           WHERE r.event_id = e.id AND r.status = 'confirmed') AS taken
+           WHERE r.event_id = e.id AND r.status = 'confirmed')::int AS taken
   FROM events e
   JOIN organizers o ON o.id = e.organizer_id`;
 
@@ -61,7 +61,7 @@ export async function listEvents(f: Filters = {}): Promise<EventCard[]> {
   // Текстовый поиск: по заголовку, описанию, месту и тегам.
   const terms = [...(f.keywords ?? []), ...(f.q ? [f.q] : [])].filter(Boolean);
   if (terms.length) {
-    const ors = terms.map(() => `(e.title LIKE ? OR e.summary LIKE ? OR e.details LIKE ? OR e.venue LIKE ? OR e.tags LIKE ?)`);
+    const ors = terms.map(() => `(e.title ILIKE ? OR e.summary ILIKE ? OR e.details ILIKE ? OR e.venue ILIKE ? OR e.tags ILIKE ?)`);
     where.push(`(${ors.join(' OR ')})`);
     for (const term of terms) {
       const like = `%${term}%`;
@@ -86,11 +86,11 @@ export async function listEvents(f: Filters = {}): Promise<EventCard[]> {
     params.push(f.age, f.age);
   }
   if (f.dateFrom) {
-    where.push('date(e.starts_at) >= date(?)');
+    where.push('e.starts_at::date >= ?::date');
     params.push(f.dateFrom);
   }
   if (f.dateTo) {
-    where.push('date(e.starts_at) <= date(?)');
+    where.push('e.starts_at::date <= ?::date');
     params.push(f.dateTo);
   }
   if (f.verifiedOnly) where.push(`o.kyc_status = 'verified'`);
@@ -161,7 +161,7 @@ export async function submitKyc(
   await run(
     `UPDATE organizers
      SET kyc_status = 'pending', kyc_full_name = ?, kyc_doc_type = ?, kyc_doc_last4 = ?,
-         about = ?, kyc_submitted_at = datetime('now','localtime'), kyc_reviewed_at = NULL, kyc_note = NULL
+         about = ?, kyc_submitted_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), kyc_reviewed_at = NULL, kyc_note = NULL
      WHERE id = ?`,
     [data.full_name, data.doc_type, data.doc_number.slice(-4), data.about, organizerId],
   );
@@ -170,7 +170,7 @@ export async function submitKyc(
 export async function reviewKyc(organizerId: number, approve: boolean, note = '') {
   await run(
     `UPDATE organizers
-     SET kyc_status = ?, kyc_reviewed_at = datetime('now','localtime'), kyc_note = ?
+     SET kyc_status = ?, kyc_reviewed_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS'), kyc_note = ?
      WHERE id = ?`,
     [approve ? 'verified' : 'rejected', note, organizerId],
   );
@@ -188,7 +188,7 @@ export async function pendingKyc(): Promise<(Organizer & { user_name: string })[
 export async function allOrganizers(): Promise<(Organizer & { user_name: string; events: number })[]> {
   return all<Organizer & { user_name: string; events: number }>(
     `SELECT o.*, u.name AS user_name,
-            (SELECT COUNT(*) FROM events e WHERE e.organizer_id = o.id) AS events
+            (SELECT COUNT(*) FROM events e WHERE e.organizer_id = o.id)::int AS events
      FROM organizers o JOIN users u ON u.id = o.user_id
      ORDER BY CASE o.kyc_status WHEN 'pending' THEN 0 WHEN 'none' THEN 1 ELSE 2 END, o.id`,
   );
@@ -336,11 +336,52 @@ export async function attendeesOf(eventId: number) {
 export async function statsFor(organizerId: number) {
   return (await one<{ events: number; attendees: number; revenue: number }>(
     `SELECT
-       (SELECT COUNT(*) FROM events WHERE organizer_id = ?) AS events,
+       (SELECT COUNT(*) FROM events WHERE organizer_id = ?)::int AS events,
        (SELECT COUNT(*) FROM registrations r JOIN events e ON e.id = r.event_id
-         WHERE e.organizer_id = ? AND r.status = 'confirmed') AS attendees,
+         WHERE e.organizer_id = ? AND r.status = 'confirmed')::int AS attendees,
        (SELECT COALESCE(SUM(e.price), 0) FROM registrations r JOIN events e ON e.id = r.event_id
-         WHERE e.organizer_id = ? AND r.status = 'confirmed') AS revenue`,
+         WHERE e.organizer_id = ? AND r.status = 'confirmed')::int AS revenue`,
     [organizerId, organizerId, organizerId],
   ))!;
+}
+
+/** Частичное обновление события. Ключи фильтруются по белому списку. */
+const EDITABLE = [
+  'title', 'summary', 'category', 'format', 'district', 'venue', 'price',
+  'starts_at', 'ends_at', 'deadline_at', 'min_age', 'max_age', 'capacity', 'cover', 'details',
+] as const;
+const EDITABLE_JSON = ['timing', 'requirements', 'perks', 'tags'] as const;
+
+export type EventPatch = Partial<Record<(typeof EDITABLE)[number], string | number | null>> &
+  Partial<Record<(typeof EDITABLE_JSON)[number], string[]>>;
+
+export async function updateEvent(id: number, patch: EventPatch) {
+  const sets: string[] = [];
+  const params: unknown[] = [];
+
+  for (const key of EDITABLE) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    sets.push(`${key} = ?`);
+    params.push(value);
+  }
+  for (const key of EDITABLE_JSON) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    sets.push(`${key} = ?`);
+    params.push(JSON.stringify(value));
+  }
+  if (!sets.length) return;
+
+  params.push(id);
+  await run(`UPDATE events SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+/**
+ * Удаление события. Записи участников сначала отменяем, а потом удаляем:
+ * внешний ключ не даст убрать событие, на которое кто-то записан.
+ */
+export async function deleteEvent(id: number) {
+  await run('DELETE FROM registrations WHERE event_id = ?', [id]);
+  await run('DELETE FROM events WHERE id = ?', [id]);
 }

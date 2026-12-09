@@ -1,25 +1,24 @@
-import { randomBytes, scryptSync, timingSafeEqual, createHmac } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { all, one, run } from './db';
+import {
+  ACCESS_COOKIE,
+  REFRESH_COOKIE,
+  readToken,
+  signToken,
+  type SessionClaims,
+} from './jwt';
 import type { User } from './types';
 
-const SESSION_COOKIE = 'es_session';
-const SESSION_DAYS = 30;
-
 /**
- * Авторизация без внешних библиотек: пароли через scrypt из стандартной
- * библиотеки Node, сессия — подписанная кука. Серверу не нужно хранить
- * таблицу сессий, а подделать куку без секрета нельзя.
+ * Авторизация: пароли через scrypt из стандартной библиотеки Node,
+ * сессия — пара JWT (access + refresh) в httpOnly-куках. Тот же access-токен
+ * принимает и REST API в заголовке Authorization, поэтому внешнему клиенту
+ * не нужны куки.
  */
-function secret() {
-  const value = process.env.AUTH_SECRET?.trim();
-  if (value) return value;
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('Не задан AUTH_SECRET — без него подписывать сессии нельзя.');
-  }
-  // Для локальной разработки хватает постоянного значения.
-  return 'dev-secret-eventsphere';
-}
+
+const MFA_COOKIE = 'es_mfa';
+const DAY = 24 * 60 * 60;
 
 // ---- Пароли -----------------------------------------------------------------
 
@@ -40,47 +39,145 @@ export function verifyPassword(password: string, stored: string | null): boolean
 
 // ---- Сессия -----------------------------------------------------------------
 
-function sign(payload: string) {
-  return createHmac('sha256', secret()).update(payload).digest('base64url');
-}
-
-export async function startSession(userId: number) {
-  const expires = Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000;
-  const payload = `${userId}.${expires}`;
-  const store = await cookies();
-  store.set(SESSION_COOKIE, `${payload}.${sign(payload)}`, {
+function cookieOptions(maxAge: number) {
+  return {
     path: '/',
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'lax' as const,
     secure: process.env.NODE_ENV === 'production',
-    maxAge: SESSION_DAYS * 24 * 60 * 60,
-  });
+    maxAge,
+  };
+}
+
+/** Полноценный вход: второй фактор уже пройден (или не включён). */
+export async function startSession(userId: number) {
+  const store = await cookies();
+  store.set(ACCESS_COOKIE, await signToken(userId, 'access', true), cookieOptions(30 * 60));
+  store.set(REFRESH_COOKIE, await signToken(userId, 'refresh', true), cookieOptions(30 * DAY));
+  store.delete(MFA_COOKIE);
+}
+
+/** Пароль сошёлся, но ждём код из приложения-аутентификатора. */
+export async function startMfaChallenge(userId: number) {
+  const store = await cookies();
+  store.set(MFA_COOKIE, await signToken(userId, 'mfa', false), cookieOptions(10 * 60));
+}
+
+export async function pendingMfaUserId(): Promise<number | null> {
+  const store = await cookies();
+  const claims = await readToken(store.get(MFA_COOKIE)?.value, 'mfa');
+  return claims ? Number(claims.sub) : null;
 }
 
 export async function endSession() {
   const store = await cookies();
-  store.delete(SESSION_COOKIE);
+  for (const name of [ACCESS_COOKIE, REFRESH_COOKIE, MFA_COOKIE]) store.delete(name);
 }
 
-/** id пользователя из куки, если подпись верна и срок не истёк. */
+/** id пользователя из access-токена. Продление делает middleware.ts. */
 export async function sessionUserId(): Promise<number | null> {
   const store = await cookies();
-  const raw = store.get(SESSION_COOKIE)?.value;
-  if (!raw) return null;
+  const claims = await readToken(store.get(ACCESS_COOKIE)?.value, 'access');
+  return claims?.mfa ? Number(claims.sub) : null;
+}
 
-  const parts = raw.split('.');
-  if (parts.length !== 3) return null;
-  const [idPart, expiresPart, signature] = parts;
+/** Для REST API: токен из заголовка Authorization: Bearer … */
+export async function userIdFromHeader(header: string | null): Promise<number | null> {
+  const token = header?.match(/^Bearer\s+(.+)$/i)?.[1];
+  const claims: SessionClaims | null = await readToken(token, 'access');
+  return claims?.mfa ? Number(claims.sub) : null;
+}
 
-  const payload = `${idPart}.${expiresPart}`;
-  const expectedSig = Buffer.from(sign(payload));
-  const actualSig = Buffer.from(signature);
-  if (expectedSig.length !== actualSig.length) return null;
-  if (!timingSafeEqual(expectedSig, actualSig)) return null;
+export async function issueTokens(userId: number) {
+  return {
+    access_token: await signToken(userId, 'access', true),
+    refresh_token: await signToken(userId, 'refresh', true),
+    token_type: 'Bearer' as const,
+    expires_in: 30 * 60,
+  };
+}
 
-  if (Number(expiresPart) < Date.now()) return null;
-  const id = Number(idPart);
-  return Number.isFinite(id) && id > 0 ? id : null;
+// ---- Одноразовые токены ------------------------------------------------------
+
+function digest(token: string) {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+function stamp(offsetMs = 0) {
+  return new Date(Date.now() + offsetMs).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+export async function issueEmailToken(userId: number): Promise<string> {
+  const token = randomBytes(32).toString('base64url');
+  // Предыдущие ссылки гасим: действующей должна остаться одна.
+  await run(`DELETE FROM auth_tokens WHERE user_id = ? AND kind = 'email_verify'`, [userId]);
+  await run(
+    `INSERT INTO auth_tokens (user_id, kind, token_hash, expires_at)
+     VALUES (?, 'email_verify', ?, ?)`,
+    [userId, digest(token), stamp(DAY * 1000)],
+  );
+  return token;
+}
+
+/** Возвращает id подтверждённого пользователя или null. */
+export async function consumeEmailToken(token: string): Promise<number | null> {
+  const row = await one<{ id: number; user_id: number; expires_at: string | null }>(
+    `SELECT id, user_id, expires_at FROM auth_tokens
+     WHERE kind = 'email_verify' AND token_hash = ? AND used_at IS NULL`,
+    [digest(token)],
+  );
+  if (!row) return null;
+  if (row.expires_at && row.expires_at < stamp()) return null;
+
+  await run(`UPDATE auth_tokens SET used_at = ? WHERE id = ?`, [stamp(), row.id]);
+  await run(`UPDATE users SET email_verified_at = ? WHERE id = ?`, [stamp(), row.user_id]);
+  return row.user_id;
+}
+
+export async function storeBackupCodes(userId: number, codes: string[]) {
+  await run(`DELETE FROM auth_tokens WHERE user_id = ? AND kind = 'backup_code'`, [userId]);
+  for (const code of codes) {
+    await run(
+      `INSERT INTO auth_tokens (user_id, kind, token_hash) VALUES (?, 'backup_code', ?)`,
+      [userId, digest(code)],
+    );
+  }
+}
+
+/** Резервный код действует один раз. */
+export async function consumeBackupCode(userId: number, code: string): Promise<boolean> {
+  const row = await one<{ id: number }>(
+    `SELECT id FROM auth_tokens
+     WHERE user_id = ? AND kind = 'backup_code' AND token_hash = ? AND used_at IS NULL`,
+    [userId, digest(code.trim().toUpperCase())],
+  );
+  if (!row) return false;
+  await run(`UPDATE auth_tokens SET used_at = ? WHERE id = ?`, [stamp(), row.id]);
+  return true;
+}
+
+export async function backupCodesLeft(userId: number): Promise<number> {
+  const row = await one<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM auth_tokens
+     WHERE user_id = ? AND kind = 'backup_code' AND used_at IS NULL`,
+    [userId],
+  );
+  return row?.n ?? 0;
+}
+
+// ---- Второй фактор -----------------------------------------------------------
+
+export async function setTotpSecret(userId: number, secret: string) {
+  await run('UPDATE users SET totp_secret = ?, totp_enabled = 0 WHERE id = ?', [secret, userId]);
+}
+
+export async function enableTotp(userId: number) {
+  await run('UPDATE users SET totp_enabled = 1 WHERE id = ?', [userId]);
+}
+
+export async function disableTotp(userId: number) {
+  await run('UPDATE users SET totp_secret = NULL, totp_enabled = 0 WHERE id = ?', [userId]);
+  await run(`DELETE FROM auth_tokens WHERE user_id = ? AND kind = 'backup_code'`, [userId]);
 }
 
 // ---- Аккаунты ---------------------------------------------------------------
@@ -105,6 +202,25 @@ export async function createAccount(input: SignUpInput): Promise<number> {
   return Number(result.lastInsertRowid);
 }
 
+export async function updateAccount(
+  userId: number,
+  patch: Partial<Pick<User, 'name' | 'city' | 'avatar' | 'birth_year'>>,
+) {
+  const fields = Object.entries(patch).filter(([, value]) => value !== undefined);
+  if (!fields.length) return;
+  const sql = `UPDATE users SET ${fields.map(([k]) => `${k} = ?`).join(', ')} WHERE id = ?`;
+  await run(sql, [...fields.map(([, v]) => v), userId]);
+}
+
+/** Удаляет аккаунт вместе со следами: записи отменяем, токены чистим. */
+export async function deleteAccount(userId: number) {
+  await run(`UPDATE registrations SET status = 'cancelled' WHERE attendee_id = ?`, [userId]);
+  await run('DELETE FROM registrations WHERE attendee_id = ? OR booked_by_id = ?', [userId, userId]);
+  await run('DELETE FROM auth_tokens WHERE user_id = ?', [userId]);
+  await run('DELETE FROM users WHERE parent_id = ?', [userId]);
+  await run('DELETE FROM users WHERE id = ?', [userId]);
+}
+
 /**
  * Вход через Google. Аккаунт ищем сначала по идентификатору Google, затем по
  * почте — чтобы человек, который сперва зарегистрировался паролем, вошёл в
@@ -124,12 +240,13 @@ export async function upsertGoogleUser(profile: {
     return { id: byEmail.id, needsBirthYear: !byEmail.birth_year };
   }
 
+  // Почту Google уже проверил сам — отдельное письмо не нужно.
   // birth_year заполним на следующем шаге: Google его не отдаёт, а вся
   // возрастная логика приложения на нём держится.
   const result = await run(
-    `INSERT INTO users (name, email, google_sub, birth_year, city)
-     VALUES (?, ?, ?, 0, 'Бишкек')`,
-    [profile.name || profile.email.split('@')[0], profile.email.toLowerCase(), profile.sub],
+    `INSERT INTO users (name, email, google_sub, birth_year, city, email_verified_at)
+     VALUES (?, ?, ?, 0, 'Бишкек', ?)`,
+    [profile.name || profile.email.split('@')[0], profile.email.toLowerCase(), profile.sub, stamp()],
   );
   return { id: Number(result.lastInsertRowid), needsBirthYear: true };
 }

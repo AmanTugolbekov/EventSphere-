@@ -1,9 +1,7 @@
 node_modules/
 .next/
-data/*.db
-!data/seed.db
-data/*.db-wal
-data/*.db-shm
+.env
 .env.local
 next-env.d.ts
 tsconfig.tsbuildinfo
+data/

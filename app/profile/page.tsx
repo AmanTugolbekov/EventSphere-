@@ -1,13 +1,18 @@
 import Link from 'next/link';
 import { switchRoleAction } from '@/app/actions';
-import { addChildAction, removeChildAction, signOutAction } from '@/app/auth-actions';
+import {
+  addChildAction,
+  removeChildAction,
+  signOutAction,
+  startTotpSetupAction,
+} from '@/app/auth-actions';
 import { KycBadge, Pill } from '@/components/Badges';
 import Avatar from '@/components/Avatar';
 import { AuthError } from '@/components/AuthForm';
 import { ageOf, childrenOf, organizerOf } from '@/lib/queries';
 import { aiEnabled, engineLabel } from '@/lib/ai';
 import { isShared } from '@/lib/db';
-import { googleEnabled } from '@/lib/auth';
+import { backupCodesLeft, googleEnabled } from '@/lib/auth';
 import { currentRole, requireUser } from '@/lib/session';
 import { ageText } from '@/lib/format';
 
@@ -18,7 +23,11 @@ export default async function ProfilePage({
 }) {
   const { error } = await searchParams;
   const [user, role] = await Promise.all([requireUser('/profile'), currentRole()]);
-  const [organizer, kids] = await Promise.all([organizerOf(user.id), childrenOf(user.id)]);
+  const [organizer, kids, backupLeft] = await Promise.all([
+    organizerOf(user.id),
+    childrenOf(user.id),
+    backupCodesLeft(user.id),
+  ]);
 
   const thisYear = new Date().getFullYear();
 
@@ -141,6 +150,45 @@ export default async function ProfilePage({
         </form>
       </section>
 
+      {/* Второй фактор: пароль может утечь, одноразовый код — нет. */}
+      <section className="mt-6">
+        <h2 className="t-title">Безопасность</h2>
+        <div className="card mt-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="t-small font-bold">Двухфакторная аутентификация</p>
+              <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
+                {user.totp_enabled === 1
+                  ? `Код из приложения спрашивается при каждом входе. Резервных кодов осталось: ${backupLeft}.`
+                  : 'Код из Google Authenticator в дополнение к паролю.'}
+              </p>
+            </div>
+            <Pill tone={user.totp_enabled === 1 ? 'ok' : 'warn'}>
+              {user.totp_enabled === 1 ? 'включена' : 'выключена'}
+            </Pill>
+          </div>
+
+          {user.totp_enabled === 1 ? (
+            <Link href="/profile/2fa" className="btn-secondary mt-3 w-full py-2.5 text-[14px]">
+              Настройки второго фактора
+            </Link>
+          ) : (
+            <form action={startTotpSetupAction} className="mt-3">
+              <button type="submit" className="btn-secondary w-full py-2.5 text-[14px]">
+                Включить
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div className="card-quiet mt-2 flex items-center justify-between gap-3 px-4 py-3">
+          <span className="text-[12.5px] text-muted">Почта подтверждена</span>
+          <Pill tone={user.email_verified_at ? 'ok' : 'warn'}>
+            {user.email_verified_at ? 'да' : 'нет'}
+          </Pill>
+        </div>
+      </section>
+
       <section className="mt-6 space-y-3">
         {user.is_admin === 1 && (
           <Link href="/admin" className="card flex items-center justify-between gap-3 p-4">
@@ -158,7 +206,7 @@ export default async function ProfilePage({
             <li className="flex items-center justify-between gap-3">
               <span className="text-muted">База данных</span>
               <Pill tone={isShared() ? 'ok' : 'neutral'}>
-                {isShared() ? 'Turso, общая' : 'локальный файл'}
+                {isShared() ? 'PostgreSQL, общая' : 'PostgreSQL, локальная'}
               </Pill>
             </li>
             <li className="flex items-center justify-between gap-3">

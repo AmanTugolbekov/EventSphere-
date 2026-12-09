@@ -13,6 +13,9 @@ export type User = {
   city: string;
   avatar: string;
   parent_id: number | null;
+  email_verified_at: string | null;
+  totp_secret: string | null;
+  totp_enabled: number;
 };
 
 export type Organizer = {
