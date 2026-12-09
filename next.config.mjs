@@ -7,6 +7,11 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/**': ['./lib/schema.sql'],
   },
+  experimental: {
+    // Помечает, что версия Next поднимается автоматически по уведомлениям
+    // о найденных уязвимостях.
+    agentUpgrade: 'security',
+  },
 };
 
 export default nextConfig;
