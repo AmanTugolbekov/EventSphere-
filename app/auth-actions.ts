@@ -20,7 +20,7 @@ import {
   storeBackupCodes,
   verifyPassword,
 } from '@/lib/auth';
-import { sendVerificationMail } from '@/lib/mail';
+import { mailConfigured, sendVerificationMail } from '@/lib/mail';
 import { generateBackupCodes, generateSecret, verifyCode } from '@/lib/totp';
 import { getUser } from '@/lib/queries';
 import { requireUser } from '@/lib/session';
@@ -101,8 +101,19 @@ export async function signUpAction(formData: FormData) {
 
   const id = await createAccount({ name, email, password, birthYear });
   // Сессию не открываем: сначала человек подтверждает почту.
-  await sendVerificationMail(email, name, await issueEmailToken(id));
-  redirect(`/verify?pending=${encodeURIComponent(email)}`);
+  const sent = await sendVerificationMail(email, name, await issueEmailToken(id));
+  redirect(`/verify?pending=${encodeURIComponent(email)}${fallbackParams(sent)}`);
+}
+
+/**
+ * Когда письмо не ушло (SMTP не настроен или недоступен), ссылку показываем
+ * прямо на экране — иначе зарегистрированный аккаунт невозможно активировать.
+ * Ссылку отдаём только при ненастроенном SMTP, то есть в локальной разработке.
+ */
+function fallbackParams(sent: { delivered: boolean; error?: string; link: string }) {
+  if (sent.delivered) return '';
+  const reason = `&failed=${encodeURIComponent(sent.error ?? 'письмо не отправлено')}`;
+  return mailConfigured() ? reason : `${reason}&link=${encodeURIComponent(sent.link)}`;
 }
 
 /** Повторная отправка письма — ссылка живёт сутки и могла протухнуть. */
@@ -111,10 +122,12 @@ export async function resendVerificationAction(formData: FormData) {
   const user = await findUserByEmail(email);
   // Отвечаем одинаково независимо от того, есть такой аккаунт или нет:
   // иначе форма превращается в способ проверять чужие адреса.
+  let extra = '';
   if (user && !user.email_verified_at && user.email) {
-    await sendVerificationMail(user.email, user.name, await issueEmailToken(user.id));
+    const sent = await sendVerificationMail(user.email, user.name, await issueEmailToken(user.id));
+    extra = fallbackParams(sent);
   }
-  redirect(`/verify?pending=${encodeURIComponent(email)}&sent=1`);
+  redirect(`/verify?pending=${encodeURIComponent(email)}&sent=1${extra}`);
 }
 
 export async function signOutAction() {
