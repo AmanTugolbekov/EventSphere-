@@ -88,6 +88,11 @@ export async function listEvents(f: Filters = {}): Promise<EventCard[]> {
   if (f.dateFrom) {
     where.push('e.starts_at::date >= ?::date');
     params.push(f.dateFrom);
+  } else if (!f.organizerId) {
+    // Без явной даты лента показывает только предстоящее: на прошедшее всё равно
+    // нельзя записаться, а календарь вверху начинается с сегодня. Организатору
+    // в его панели прошедшие события нужны — там фильтр по organizer_id.
+    where.push('e.starts_at::date >= current_date');
   }
   if (f.dateTo) {
     where.push('e.starts_at::date <= ?::date');
