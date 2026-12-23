@@ -14,17 +14,24 @@ export function mailConfigured() {
   return Boolean(process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim());
 }
 
-const g = globalThis as unknown as { __mailer?: Transporter };
+const g = globalThis as unknown as { __mailer?: Transporter; __mailerKey?: string };
 
 export function transport(): Transporter {
-  if (!g.__mailer) {
-    const port = Number(process.env.SMTP_PORT) || 465;
+  const host = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+  const port = Number(process.env.SMTP_PORT) || 465;
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS?.trim();
+  // Пересоздаём при смене настроек: next dev перечитывает .env.local на лету,
+  // и исправленный пароль должен заработать без перезапуска сервера.
+  const key = `${host}:${port}:${user}:${pass}`;
+  if (!g.__mailer || g.__mailerKey !== key) {
     g.__mailer = nodemailer.createTransport({
-      host: process.env.SMTP_HOST?.trim() || 'smtp.gmail.com',
+      host,
       port,
       secure: port === 465,
-      auth: { user: process.env.SMTP_USER?.trim(), pass: process.env.SMTP_PASS?.trim() },
+      auth: { user, pass },
     });
+    g.__mailerKey = key;
   }
   return g.__mailer;
 }

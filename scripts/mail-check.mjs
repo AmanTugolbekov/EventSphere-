@@ -1,5 +1,5 @@
 /**
- * Проверка SMTP: node --env-file-if-exists=.env.local scripts/mail-check.mjs [адрес]
+ * Проверка SMTP: npm run mail:check -- [адрес]
  * Без адреса только проверяет соединение и логин, письмо не шлёт.
  */
 import nodemailer from 'nodemailer';
@@ -7,7 +7,7 @@ import nodemailer from 'nodemailer';
 const user = process.env.SMTP_USER?.trim();
 const pass = process.env.SMTP_PASS?.trim();
 if (!user || !pass) {
-  console.error('SMTP_USER / SMTP_PASS не заданы в .env.local — письма печатаются в консоль.');
+  console.error('SMTP_USER / SMTP_PASS не заданы ни в .env, ни в .env.local — письма печатаются в консоль.');
   process.exit(1);
 }
 

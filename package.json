@@ -11,7 +11,7 @@
     "start": "next start -p 3000",
     "seed": "node --env-file-if-exists=.env.local scripts/seed.mjs",
     "db:init": "node --env-file-if-exists=.env.local scripts/init-db.mjs",
-    "mail:check": "node --env-file-if-exists=.env.local scripts/mail-check.mjs"
+    "mail:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/mail-check.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
