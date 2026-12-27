@@ -129,39 +129,64 @@ docker compose up -d --build     # приложение на :3000 и PostgreSQL
 docker compose exec app node scripts/init-db.mjs   # схема при первом запуске
 ```
 
-### IaaS: виртуальная машина в облаке
+### IaaS: Oracle Cloud (Always Free)
 
-Подойдёт любая: AWS EC2, Google Compute Engine, Azure VM. Проверено на
-Ubuntu 24.04, минимум 2 ГБ памяти.
+Продакшен-стек — `docker-compose.prod.yml` поверх основного файла: перед
+приложением стоит Caddy, сам получает сертификат Let's Encrypt, наружу открыты
+только 80 и 443. База и приложение снаружи недоступны. HTTPS обязателен: куки
+сессии в production выставляются с флагом `secure`, и по голому `http://IP`
+вход не заработает.
 
-1. **Машина.** Создайте инстанс (`t3.small` / `e2-small`), в правилах
-   безопасности откройте 22, 80 и 443. Порты 3000 и 5432 наружу не открывайте.
+**1. Виртуальная машина** — cloud.oracle.com → Compute → Instances → Create instance.
 
-2. **Docker.**
-   ```bash
-   curl -fsSL https://get.docker.com | sh
-   sudo usermod -aG docker $USER && newgrp docker
-   ```
+- Image: **Canonical Ubuntu 24.04**.
+- Shape: **Ampere → VM.Standard.A1.Flex**, 2 OCPU и 12 ГБ памяти — входит в
+  Always Free. AMD-шейп `E2.1.Micro` с 1 ГБ не подойдёт: на нём не соберётся Next.
+- Networking: публичная подсеть, галочка *Assign a public IPv4 address*.
+- SSH keys: *Generate a key pair* и скачать приватный ключ (или вставить свой
+  публичный).
 
-3. **Код и переменные.**
-   ```bash
-   git clone <репозиторий> eventsphere && cd eventsphere
-   cp .env.example .env
-   # задать: AUTH_SECRET, POSTGRES_PASSWORD, APP_URL=https://<домен>,
-   #         SMTP_USER, SMTP_PASS, ключи Google и AI
-   ```
+Если пишет *Out of capacity* — выберите другой Availability Domain или повторите
+позже: бесплатные Ampere разбирают.
 
-4. **Запуск.**
-   ```bash
-   docker compose up -d --build
-   docker compose exec app node scripts/init-db.mjs
-   ```
+**2. Порты в облаке** — на странице инстанса: Subnet → Security Lists → Default
+Security List → *Add Ingress Rules*. Две записи: Source CIDR `0.0.0.0/0`, TCP,
+Destination Port `80`, и то же для `443`. Порт 22 там уже открыт.
 
-5. **TLS.** Поставьте перед приложением nginx или Caddy с сертификатом Let's
-   Encrypt и проксируйте 443 на `127.0.0.1:3000`. Без HTTPS куки сессии в
-   production не поставятся: у них выставлен флаг `secure`.
+**3. Установка** — с вашего компьютера:
 
-Managed-базу (RDS, Cloud SQL, Neon) подключают тем же `DATABASE_URL` — если в
+```bash
+ssh -i путь/к/ключу.key ubuntu@<публичный-IP>
+curl -fsSLO https://raw.githubusercontent.com/AmanTugolbekov/EventSphere-/main/scripts/oci-setup.sh
+bash oci-setup.sh --seed      # --seed — с демо-данными; без него база пустая
+```
+
+[`scripts/oci-setup.sh`](scripts/oci-setup.sh) ставит Docker, открывает 80 и 443
+в iptables самой машины (в образах Oracle он закрыт отдельно от Security List),
+клонирует репозиторий, создаёт `.env` со случайными `AUTH_SECRET` и паролем
+базы, собирает и запускает стек и разворачивает схему. Адрес сайта он берёт
+вида `141-147-12-34.sslip.io` — такое имя само резолвится в IP сервера, и под
+него выдаётся настоящий сертификат. Свой домен: `DOMAIN=example.kg bash oci-setup.sh`,
+предварительно направив A-запись домена на IP.
+
+**4. Ключи** — на сервере в `~/eventsphere/.env` вписать `SMTP_USER`,
+`SMTP_PASS`, ключи Google и Gemini, затем ещё раз `bash oci-setup.sh` (без
+`--seed` — иначе база сотрётся). В репозиторий `.env` не попадает: он в
+`.gitignore`.
+
+**5. Google OAuth** — в Google Cloud Console → Credentials → ваш OAuth Client
+добавить в *Authorized redirect URIs* `https://<DOMAIN>/api/auth/callback/google`.
+
+Обновление после нового пуша в `main` — тот же `bash oci-setup.sh`: подтянет код,
+пересоберёт, данные и `.env` не тронет.
+
+```bash
+cd ~/eventsphere
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f app   # логи
+sudo docker compose -f docker-compose.yml -f docker-compose.prod.yml ps            # состояние
+```
+
+Managed-базу (Oracle Autonomous, Neon) подключают через `DATABASE_URL` — если в
 строке есть `sslmode=require`, драйвер включает TLS сам; тогда сервис `db` из
 compose можно убрать.
 

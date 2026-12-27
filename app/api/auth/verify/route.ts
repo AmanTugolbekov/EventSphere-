@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { consumeEmailToken, startSession } from '@/lib/auth';
+import { publicOrigin } from '@/lib/url';
 
 /**
  * GET /api/auth/verify?token=… — сюда ведёт ссылка из письма.
@@ -9,7 +10,7 @@ import { consumeEmailToken, startSession } from '@/lib/auth';
  */
 export async function GET(request: Request) {
   const token = new URL(request.url).searchParams.get('token');
-  const origin = new URL(request.url).origin;
+  const origin = publicOrigin(request);
 
   const userId = token ? await consumeEmailToken(token) : null;
   if (!userId) return NextResponse.redirect(`${origin}/verify?expired=1`);

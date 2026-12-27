@@ -1,0 +1,2 @@
+# Скрипты для Linux-сервера: CRLF из Windows ломает bash.
+*.sh text eol=lf

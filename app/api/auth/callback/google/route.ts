@@ -1,12 +1,14 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { exchangeGoogleCode, startSession, upsertGoogleUser } from '@/lib/auth';
+import { publicOrigin } from '@/lib/url';
 
 export const runtime = 'nodejs';
 
 /** Возврат от Google: сверяем state, меняем код на профиль, открываем сессию. */
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const origin = publicOrigin(request);
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
 
@@ -16,16 +18,16 @@ export async function GET(request: Request) {
 
   const [savedState, next = '/'] = saved.split('|');
   if (!code || !state || state !== savedState) {
-    return NextResponse.redirect(new URL('/login?error=Вход+через+Google+не+удался', url.origin));
+    return NextResponse.redirect(new URL('/login?error=Вход+через+Google+не+удался', origin));
   }
 
   try {
-    const profile = await exchangeGoogleCode(code, url.origin);
+    const profile = await exchangeGoogleCode(code, origin);
     const { id, needsBirthYear } = await upsertGoogleUser(profile);
     await startSession(id);
-    return NextResponse.redirect(new URL(needsBirthYear ? '/onboarding' : next, url.origin));
+    return NextResponse.redirect(new URL(needsBirthYear ? '/onboarding' : next, origin));
   } catch (error) {
     const message = encodeURIComponent((error as Error).message);
-    return NextResponse.redirect(new URL(`/login?error=${message}`, url.origin));
+    return NextResponse.redirect(new URL(`/login?error=${message}`, origin));
   }
 }

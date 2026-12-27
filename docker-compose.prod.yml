@@ -1,0 +1,38 @@
+# Продакшен поверх docker-compose.yml: HTTPS через Caddy, наружу — только 80 и 443.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# В .env на сервере нужен DOMAIN — имя, которое указывает на IP сервера.
+# Своего домена нет — подойдёт <ip-через-дефисы>.sslip.io, например
+# 141-147-12-34.sslip.io: он сам резолвится в этот IP.
+
+services:
+  db:
+    # База снаружи не нужна: приложение ходит к ней по внутренней сети compose.
+    ports: !reset []
+
+  app:
+    ports: !reset []
+    environment:
+      # Куки сессии в продакшене только secure — сайт обязан работать по HTTPS.
+      APP_URL: https://${DOMAIN:?нужен DOMAIN в .env, например 141-147-12-34.sslip.io}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
