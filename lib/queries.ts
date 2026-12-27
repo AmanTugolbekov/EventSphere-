@@ -1,6 +1,7 @@
 import { all, one, run } from './db';
 import type { EventCard, EventRow, KycStatus, Organizer, User } from './types';
 import type { EventDraft } from './ai-shape';
+import { isDbId } from './validate';
 
 export type Filters = {
   q?: string;
@@ -114,6 +115,7 @@ export async function listEvents(f: Filters = {}): Promise<EventCard[]> {
 }
 
 export async function getEvent(id: number): Promise<EventCard | null> {
+  if (!isDbId(id)) return null;
   const row = await one<RawCard>(`${EVENT_SELECT} WHERE e.id = ?`, [id]);
   return row ? toCard(row) : null;
 }
@@ -121,6 +123,7 @@ export async function getEvent(id: number): Promise<EventCard | null> {
 // ---- Пользователи -----------------------------------------------------------
 
 export async function getUser(id: number): Promise<User | undefined> {
+  if (!isDbId(id)) return undefined;
   return one<User>('SELECT * FROM users WHERE id = ?', [id]);
 }
 
@@ -277,6 +280,10 @@ export async function register(
   const event = await getEvent(eventId);
   const attendee = await getUser(attendeeId);
   if (!event || !attendee) return { ok: false, reason: 'Событие или участник не найдены' };
+  // attendee_id приходит из формы: записать можно только себя или своего ребёнка.
+  if (attendee.id !== bookedById && attendee.parent_id !== bookedById) {
+    return { ok: false, reason: 'Записать можно только себя или своего ребёнка' };
+  }
 
   if (await registrationFor(eventId, attendeeId)) {
     return { ok: false, reason: 'Этот участник уже записан' };
@@ -305,16 +312,26 @@ export async function register(
   return { ok: true, status };
 }
 
+/** Заявку ребёнка подтверждает только его родитель. */
 export async function confirmRegistration(id: number, parentId: number) {
+  if (!isDbId(id)) return;
   await run(
     `UPDATE registrations SET status = 'confirmed', booked_by_id = ?
-     WHERE id = ? AND status = 'awaiting_parent'`,
-    [parentId, id],
+     WHERE id = ? AND status = 'awaiting_parent'
+       AND attendee_id IN (SELECT id FROM users WHERE parent_id = ?)`,
+    [parentId, id, parentId],
   );
 }
 
-export async function cancelRegistration(id: number) {
-  await run(`UPDATE registrations SET status = 'cancelled' WHERE id = ?`, [id]);
+/** Отменить можно свою запись или запись своего ребёнка. */
+export async function cancelRegistration(id: number, userId: number) {
+  if (!isDbId(id)) return;
+  await run(
+    `UPDATE registrations SET status = 'cancelled'
+     WHERE id = ?
+       AND (attendee_id = ? OR attendee_id IN (SELECT id FROM users WHERE parent_id = ?))`,
+    [id, userId, userId],
+  );
 }
 
 /** Заявки детей, ожидающие решения родителя. */

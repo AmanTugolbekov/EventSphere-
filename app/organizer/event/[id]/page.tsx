@@ -1,16 +1,23 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Capacity, Pill } from '@/components/Badges';
-import { ageOf, attendeesOf, getEvent } from '@/lib/queries';
+import { ageOf, attendeesOf, getEvent, organizerOf } from '@/lib/queries';
 import { photoFor } from '@/lib/photo';
+import { requireUser } from '@/lib/session';
 import Avatar from '@/components/Avatar';
 import { ageText, formatDateTime, formatMoney, formatPrice } from '@/lib/format';
 
 /** Список участников события — то, что организатор открывает на входе. */
 export default async function AttendeesPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const user = await requireUser(`/organizer/event/${id}`);
   const event = await getEvent(Number(id));
   if (!event) notFound();
+
+  // Здесь имена и возраст участников, в том числе детей: список видит только
+  // организатор этого события и модератор. Чужим отвечаем «не найдено».
+  const organizer = await organizerOf(user.id);
+  if (organizer?.id !== event.organizer_id && user.is_admin !== 1) notFound();
 
   const attendees = await attendeesOf(event.id);
   const confirmed = attendees.filter((a) => a.status === 'confirmed');

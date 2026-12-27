@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { googleAuthUrl, googleEnabled } from '@/lib/auth';
-import { publicOrigin } from '@/lib/url';
+import { publicOrigin, safeNext } from '@/lib/url';
 
 export const runtime = 'nodejs';
 
@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   }
 
   const url = new URL(request.url);
-  const next = url.searchParams.get('next') ?? '/';
+  const next = safeNext(url.searchParams.get('next'));
   const state = randomBytes(16).toString('hex');
 
   const store = await cookies();

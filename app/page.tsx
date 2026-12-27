@@ -5,6 +5,7 @@ import { listEvents } from '@/lib/queries';
 import { photoFor } from '@/lib/photo';
 import { CATEGORIES, DISTRICTS, categoryLabel } from '@/lib/types';
 import { formatDateTime, formatPrice } from '@/lib/format';
+import { pageDay, pageInt } from '@/lib/validate';
 
 type Search = {
   q?: string;
@@ -32,11 +33,11 @@ export default async function FeedPage({ searchParams }: { searchParams: Promise
     categories: sp.cat ? [sp.cat] : undefined,
     districts: sp.district ? [sp.district] : undefined,
     freeOnly: sp.price === 'free',
-    maxPrice: sp.price && sp.price !== 'free' ? Number(sp.price) : null,
-    age: sp.age ? Number(sp.age) : null,
+    maxPrice: pageInt(sp.price),
+    age: pageInt(sp.age),
     verifiedOnly: sp.verified === '1',
-    dateFrom: sp.date ?? null,
-    dateTo: sp.date ?? null,
+    dateFrom: pageDay(sp.date),
+    dateTo: pageDay(sp.date),
   });
 
   const withParam = (key: keyof Search, value: string) => {

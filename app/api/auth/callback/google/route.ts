@@ -1,7 +1,7 @@
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { exchangeGoogleCode, startSession, upsertGoogleUser } from '@/lib/auth';
-import { publicOrigin } from '@/lib/url';
+import { publicOrigin, safeNext } from '@/lib/url';
 
 export const runtime = 'nodejs';
 
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   const saved = store.get('es_oauth')?.value ?? '';
   store.delete('es_oauth');
 
-  const [savedState, next = '/'] = saved.split('|');
+  const [savedState, savedNext] = saved.split('|');
   if (!code || !state || state !== savedState) {
     return NextResponse.redirect(new URL('/login?error=Вход+через+Google+не+удался', origin));
   }
@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     const profile = await exchangeGoogleCode(code, origin);
     const { id, needsBirthYear } = await upsertGoogleUser(profile);
     await startSession(id);
-    return NextResponse.redirect(new URL(needsBirthYear ? '/onboarding' : next, origin));
+    return NextResponse.redirect(new URL(needsBirthYear ? '/onboarding' : safeNext(savedNext), origin));
   } catch (error) {
     const message = encodeURIComponent((error as Error).message);
     return NextResponse.redirect(new URL(`/login?error=${message}`, origin));

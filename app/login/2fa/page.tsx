@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { verifyTotpAction } from '@/app/auth-actions';
 import { AuthError, AuthShell } from '@/components/AuthForm';
 import { pendingMfaUserId } from '@/lib/auth';
+import { safeNext } from '@/lib/url';
 
 /** Второй шаг входа. Доступен только с действующим mfa-токеном. */
 export default async function TwoFactorPage({
@@ -9,7 +10,8 @@ export default async function TwoFactorPage({
 }: {
   searchParams: Promise<{ error?: string; next?: string }>;
 }) {
-  const { error, next = '/' } = await searchParams;
+  const { error, next: rawNext } = await searchParams;
+  const next = safeNext(rawNext);
   if (!(await pendingMfaUserId())) redirect('/login');
 
   return (

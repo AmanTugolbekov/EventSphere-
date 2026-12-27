@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
-import { all, one, run } from './db';
+import { all, one, run, transaction } from './db';
+import { isDbId } from './validate';
 import {
   ACCESS_COOKIE,
   REFRESH_COOKIE,
@@ -212,13 +213,29 @@ export async function updateAccount(
   await run(sql, [...fields.map(([, v]) => v), userId]);
 }
 
-/** Удаляет аккаунт вместе со следами: записи отменяем, токены чистим. */
+/**
+ * Удаляет аккаунт вместе со следами: детские профили, записи на события,
+ * а у организатора — его события с записями на них. Порядок важен: сначала
+ * то, что ссылается, потом то, на что ссылаются.
+ */
 export async function deleteAccount(userId: number) {
-  await run(`UPDATE registrations SET status = 'cancelled' WHERE attendee_id = ?`, [userId]);
-  await run('DELETE FROM registrations WHERE attendee_id = ? OR booked_by_id = ?', [userId, userId]);
-  await run('DELETE FROM auth_tokens WHERE user_id = ?', [userId]);
-  await run('DELETE FROM users WHERE parent_id = ?', [userId]);
-  await run('DELETE FROM users WHERE id = ?', [userId]);
+  const family = 'SELECT id FROM users WHERE id = ? OR parent_id = ?';
+  const organizers = `SELECT id FROM organizers WHERE user_id IN (${family})`;
+  const ids = [userId, userId];
+
+  await transaction([
+    {
+      sql: `DELETE FROM registrations
+            WHERE attendee_id IN (${family}) OR booked_by_id IN (${family})
+               OR event_id IN (SELECT id FROM events WHERE organizer_id IN (${organizers}))`,
+      params: [...ids, ...ids, ...ids],
+    },
+    { sql: `DELETE FROM events WHERE organizer_id IN (${organizers})`, params: ids },
+    { sql: `DELETE FROM organizers WHERE user_id IN (${family})`, params: ids },
+    // Токены входа уходят вместе с пользователем: у них ON DELETE CASCADE.
+    { sql: 'DELETE FROM users WHERE parent_id = ?', params: [userId] },
+    { sql: 'DELETE FROM users WHERE id = ?', params: [userId] },
+  ]);
 }
 
 /**
@@ -267,11 +284,11 @@ export async function addChild(parentId: number, name: string, birthYear: number
 }
 
 export async function removeChild(parentId: number, childId: number) {
-  // Снимаем только собственные записи ребёнка и только своего ребёнка.
+  if (!isDbId(childId)) return;
+  // Удалить можно только своего ребёнка.
   const child = await one<User>('SELECT * FROM users WHERE id = ? AND parent_id = ?', [childId, parentId]);
   if (!child) return;
-  await run(`UPDATE registrations SET status = 'cancelled' WHERE attendee_id = ?`, [childId]);
-  await run('DELETE FROM users WHERE id = ?', [childId]);
+  await deleteAccount(child.id);
 }
 
 /** Для экрана «кто уже в системе» в демо-режиме. */

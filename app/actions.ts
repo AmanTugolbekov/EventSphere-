@@ -7,7 +7,7 @@ import {
   register, reviewKyc, submitKyc,
 } from '@/lib/queries';
 import { currentUser, requireUser, setRole, setTheme } from '@/lib/session';
-import type { EventDraft } from '@/lib/ai-shape';
+import { EventFormSchema } from '@/lib/validate';
 
 export async function switchRoleAction(formData: FormData) {
   const role = formData.get('role') === 'organizer' ? 'organizer' : 'guest';
@@ -44,7 +44,8 @@ export async function confirmRegistrationAction(formData: FormData) {
 }
 
 export async function cancelRegistrationAction(formData: FormData) {
-  await cancelRegistration(Number(formData.get('registration_id')));
+  const user = await requireUser('/my');
+  await cancelRegistration(Number(formData.get('registration_id')), user.id);
   revalidatePath('/my');
 }
 
@@ -81,7 +82,7 @@ export async function createEventAction(formData: FormData) {
   const user = await requireUser('/organizer/new');
   const organizer = await ensureOrganizer(user.id);
 
-  const draft = JSON.parse(String(formData.get('draft'))) as EventDraft;
+  const draft = EventFormSchema.parse(JSON.parse(String(formData.get('draft'))));
 
   // Платный сбор — только после подтверждения личности. Это и есть обещание
   // участнику: деньги просит тот, кого можно найти.

@@ -72,3 +72,20 @@ export async function run(sql: string, params: unknown[] = []) {
     changes: result.rowCount ?? 0,
   };
 }
+
+/** Несколько запросов подряд как одно целое: либо прошли все, либо ни один. */
+export async function transaction(steps: { sql: string; params: unknown[] }[]) {
+  const client = await pool().connect();
+  try {
+    await client.query('BEGIN');
+    for (const { sql, params } of steps) {
+      await client.query(toPgPlaceholders(sql), params as never[]);
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}

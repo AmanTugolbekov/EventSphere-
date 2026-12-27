@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { body } from '@/lib/api';
 import { interpretSearch } from '@/lib/ai';
 import { listEvents } from '@/lib/queries';
 
@@ -6,8 +7,8 @@ export const runtime = 'nodejs';
 
 /** Запрос обычными словами → фильтры → подборка событий. */
 export async function POST(request: Request) {
-  const { query } = (await request.json()) as { query?: string };
-  if (!query || query.trim().length < 2) {
+  const query = (await body<{ query?: unknown }>(request))?.query;
+  if (typeof query !== 'string' || query.trim().length < 2) {
     return NextResponse.json({ error: 'Слишком короткий запрос' }, { status: 400 });
   }
 

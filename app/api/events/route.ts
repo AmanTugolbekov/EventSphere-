@@ -1,24 +1,33 @@
 import { z } from 'zod';
 import { authenticate, body, error, json } from '@/lib/api';
-import { EventDraftSchema } from '@/lib/ai-shape';
 import { createEvent, listEvents, organizerOf } from '@/lib/queries';
+import { EventFilterSchema, EventInputSchema } from '@/lib/validate';
 
 /** GET /api/events — афиша с теми же фильтрами, что и на главной. */
 export async function GET(request: Request) {
   const p = new URL(request.url).searchParams;
-  const num = (name: string) => (p.get(name) === null ? null : Number(p.get(name)));
+  // Пустое значение (?age=) — то же, что параметра нет.
+  const get = (name: string) => p.get(name) || null;
+  const filters = EventFilterSchema.safeParse({
+    max_price: get('max_price'),
+    age: get('age'),
+    date_from: get('date_from'),
+    date_to: get('date_to'),
+    limit: get('limit'),
+  });
+  if (!filters.success) return error(`Неверные фильтры: ${z.prettifyError(filters.error)}`, 422);
 
   const events = await listEvents({
     q: p.get('q') ?? undefined,
     categories: p.getAll('category'),
     districts: p.getAll('district'),
-    maxPrice: num('max_price'),
+    maxPrice: filters.data.max_price,
     freeOnly: p.get('free') === '1',
-    age: num('age'),
-    dateFrom: p.get('date_from'),
-    dateTo: p.get('date_to'),
+    age: filters.data.age,
+    dateFrom: filters.data.date_from,
+    dateTo: filters.data.date_to,
     verifiedOnly: p.get('verified') === '1',
-    limit: Math.min(Number(p.get('limit')) || 60, 200),
+    limit: Math.min(filters.data.limit ?? 60, 200),
   });
   return json({ items: events, count: events.length });
 }
@@ -31,7 +40,7 @@ export async function POST(request: Request) {
   const organizer = await organizerOf(me.id);
   if (!organizer) return error('Сначала заведите профиль организатора', 403);
 
-  const parsed = EventDraftSchema.safeParse(await body(request));
+  const parsed = EventInputSchema.safeParse(await body(request));
   if (!parsed.success) return error(`Неверные данные: ${z.prettifyError(parsed.error)}`, 422);
 
   // То же правило, что и в интерфейсе: платное событие — только после KYC.

@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { authenticate, body, error, json } from '@/lib/api';
-import { EventDraftSchema } from '@/lib/ai-shape';
 import { deleteEvent, getEvent, organizerOf, updateEvent } from '@/lib/queries';
 import type { User } from '@/lib/types';
+import { EventInputSchema } from '@/lib/validate';
 
 type Params = { params: Promise<{ id: string }> };
 
-const PatchEvent = EventDraftSchema.partial().refine(
+const PatchEvent = EventInputSchema.partial().refine(
   (v) => Object.keys(v).length > 0,
   { message: 'нечего менять' },
 );
@@ -20,8 +20,7 @@ async function resolve(request: Request, params: Params['params']): Promise<Reso
   const me: User | null = await authenticate(request);
   if (!me) return { denied: error('Нужна авторизация', 401) };
 
-  const id = Number((await params).id);
-  const event = Number.isFinite(id) ? await getEvent(id) : null;
+  const event = await getEvent(Number((await params).id));
   if (!event) return { denied: error('Событие не найдено', 404) };
 
   const organizer = await organizerOf(me.id);

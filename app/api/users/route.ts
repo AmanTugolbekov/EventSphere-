@@ -4,6 +4,7 @@ import { authenticate, body, error, json, publicUser } from '@/lib/api';
 import { createAccount, findUserByEmail, issueEmailToken } from '@/lib/auth';
 import { sendVerificationMail } from '@/lib/mail';
 import type { User } from '@/lib/types';
+import { pageInt } from '@/lib/validate';
 
 const THIS_YEAR = new Date().getFullYear();
 
@@ -21,8 +22,8 @@ export async function GET(request: Request) {
   if (me.is_admin !== 1) return error('Доступ только у модератора', 403);
 
   const url = new URL(request.url);
-  const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 200);
-  const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0);
+  const limit = Math.min(pageInt(url.searchParams.get('limit') ?? undefined) || 50, 200);
+  const offset = pageInt(url.searchParams.get('offset') ?? undefined) ?? 0;
   const q = url.searchParams.get('q')?.trim();
 
   const rows = await all<User>(

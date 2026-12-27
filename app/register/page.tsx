@@ -4,13 +4,15 @@ import { signUpAction } from '@/app/auth-actions';
 import { AuthError, AuthShell, GoogleButton } from '@/components/AuthForm';
 import { googleEnabled } from '@/lib/auth';
 import { currentUser } from '@/lib/session';
+import { safeNext } from '@/lib/url';
 
 export default async function RegisterPage({
   searchParams,
 }: {
   searchParams: Promise<{ error?: string; next?: string }>;
 }) {
-  const { error, next = '/' } = await searchParams;
+  const { error, next: rawNext } = await searchParams;
+  const next = safeNext(rawNext);
   if (await currentUser()) redirect(next);
 
   const thisYear = new Date().getFullYear();

@@ -24,6 +24,7 @@ import { mailConfigured, sendVerificationMail } from '@/lib/mail';
 import { generateBackupCodes, generateSecret, verifyCode } from '@/lib/totp';
 import { getUser } from '@/lib/queries';
 import { requireUser } from '@/lib/session';
+import { safeNext } from '@/lib/url';
 
 const MIN_YEAR = new Date().getFullYear() - 80;
 const MAX_YEAR = new Date().getFullYear() - 6;
@@ -37,7 +38,7 @@ function fail(path: string, message: string, next?: string): never {
 export async function signInAction(formData: FormData) {
   const email = String(formData.get('email') ?? '').trim();
   const password = String(formData.get('password') ?? '');
-  const next = String(formData.get('next') ?? '') || '/';
+  const next = safeNext(formData.get('next'));
 
   if (!email || !password) fail('/login', 'Введите почту и пароль', next);
 
@@ -64,7 +65,7 @@ export async function signInAction(formData: FormData) {
 
 /** Второй шаг входа: код из приложения-аутентификатора или резервный код. */
 export async function verifyTotpAction(formData: FormData) {
-  const next = String(formData.get('next') ?? '') || '/';
+  const next = safeNext(formData.get('next'));
   const code = String(formData.get('code') ?? '').trim();
 
   const userId = await pendingMfaUserId();
@@ -87,7 +88,7 @@ export async function signUpAction(formData: FormData) {
   const email = String(formData.get('email') ?? '').trim();
   const password = String(formData.get('password') ?? '');
   const birthYear = Number(formData.get('birth_year'));
-  const next = String(formData.get('next') ?? '') || '/';
+  const next = safeNext(formData.get('next'));
 
   if (name.length < 2) fail('/register', 'Укажите имя', next);
   if (!/^[^@\s]+@[^@\s.]+\.[^@\s]+$/.test(email)) fail('/register', 'Проверьте адрес почты', next);
