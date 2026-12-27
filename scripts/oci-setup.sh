@@ -7,6 +7,12 @@
 #
 # Повторный запуск безопасен: обновит код, пересоберёт и перезапустит,
 # .env и данные в базе останутся как есть.
+#
+# На машине с 1 ГБ памяти (VM.Standard.E2.1.Micro) сборка Next.js не помещается.
+# Соберите образ у себя и положите рядом — скрипт возьмёт его вместо сборки:
+#   docker build --platform linux/amd64 -t eventsphere-app:latest .
+#   docker save eventsphere-app:latest | gzip > app.tar.gz
+#   scp app.tar.gz ubuntu@<ip>:~/
 
 set -euo pipefail
 
@@ -16,6 +22,17 @@ SEED=0
 [[ "${1:-}" == "--seed" ]] && SEED=1
 
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+
+# ---- 0. Подкачка для маленьких машин -----------------------------------------
+MEM_MB="$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)"
+if [[ $MEM_MB -lt 2000 && ! -f /swapfile ]]; then
+  say "Памяти ${MEM_MB} МБ — добавляю 2 ГБ подкачки"
+  sudo fallocate -l 2G /swapfile
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
 
 # ---- 1. Docker и git ---------------------------------------------------------
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
@@ -82,8 +99,28 @@ DOMAIN="$(grep -E '^DOMAIN=' .env | cut -d= -f2-)"
 
 # ---- 5. Сборка и запуск ------------------------------------------------------
 COMPOSE="$DOCKER compose -f docker-compose.yml -f docker-compose.prod.yml"
-say "Собираю и запускаю (первая сборка — несколько минут)"
-$COMPOSE up -d --build
+IMAGE_TAR="${IMAGE_TAR:-$HOME/app.tar.gz}"
+if [[ -f "$IMAGE_TAR" ]]; then
+  say "Загружаю готовый образ из $IMAGE_TAR"
+  $DOCKER load -i "$IMAGE_TAR"
+  # Файл больше не нужен: образ уже в Docker.
+  rm -f "$IMAGE_TAR"
+fi
+if [[ $MEM_MB -lt 2000 ]]; then
+  if ! $DOCKER image inspect eventsphere-app:latest >/dev/null 2>&1; then
+    echo "Памяти мало для сборки, а готового образа нет: положите его в $IMAGE_TAR" >&2
+    exit 1
+  fi
+  say "Запускаю готовый образ без сборки"
+  $COMPOSE up -d --no-build
+else
+  say "Собираю и запускаю (первая сборка — несколько минут)"
+  $COMPOSE up -d --build
+fi
+
+# До ожидания: пока таблиц нет, главная отвечает 500 и проверка здоровья не проходит.
+say "Разворачиваю схему базы (данные не трогаются)"
+$COMPOSE exec -T app node scripts/init-db.mjs
 
 say "Жду, пока приложение поднимется"
 for _ in $(seq 1 60); do
@@ -92,9 +129,6 @@ for _ in $(seq 1 60); do
   sleep 3
 done
 echo "Состояние приложения: ${status:-неизвестно}"
-
-say "Разворачиваю схему базы (данные не трогаются)"
-$COMPOSE exec -T app node scripts/init-db.mjs
 
 if [[ $SEED -eq 1 ]]; then
   say "Заливаю демо-данные"
